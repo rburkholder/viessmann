@@ -340,12 +340,16 @@ void viessmann::get_features() {
   , [this]( bool bStatus, int ec, const std::string& message ){
       if ( bStatus ) {
         //BOOST_LOG_TRIVIAL(trace) << "get features: " << bStatus << ',' << ec << ',' << message;
+        int nStage( 0 ); // tracking where exception occurs
         try {
           boost::system::error_code jec;
           json::value jv = boost::json::parse( message, jec );
+          nStage = 1;
           json::object const& obj = jv.as_object();
 
-          if ( obj.contains( "data" ) ) {
+          nStage = 2;
+          auto data = obj.try_at( "data" );
+          if ( data ) {
 
             if ( true ) {
               //BOOST_LOG_TRIVIAL(info) << "saving feature";
@@ -353,14 +357,14 @@ void viessmann::get_features() {
               ofs << message;
             }
 
-            const std::string sPrefix = m_choices.mqtt.sTopic + '/' + m_sInstallation + '/' + m_sDevice + '/';
-
             try {
+              nStage = 3;
               const json::value jvData = obj.at( "data" ); // this works
               const json::array objData = jvData.as_array();
               //auto const begin( objData.begin() );
-              for ( const auto& feature: objData ) {
 
+              for ( const auto& feature: objData ) {
+                nStage = 4;
                 std::string name( json::value_to<std::string_view>( feature.at( "feature" ) ) );
                 std::replace( name.begin(), name.end(), '.', '/' );
 
@@ -386,8 +390,11 @@ void viessmann::get_features() {
                   }
                 }
 
+                const std::string sPrefix = m_choices.mqtt.sTopic + '/' + m_sInstallation + '/' + m_sDevice + '/';
+
                 // send properties if timestamp is different or missing
                 if ( bGetProperties ) {
+                  nStage = 5;
                   const auto resultProperties = feature.try_at( "properties" );
                   if ( resultProperties ) {
                     const json::value valResult = *resultProperties;
@@ -402,6 +409,7 @@ void viessmann::get_features() {
                       //  << *resultProperties
                       //  << "'"
                       //  ;
+                      nStage = 6;
                       m_pMqtt->Publish(
                         sPrefix + name,
                         json::serialize( *resultProperties ),
@@ -426,6 +434,7 @@ void viessmann::get_features() {
           }
           else {
             //viessmann_error_t = json::value_to<vFeature_t>( obj );
+            BOOST_LOG_TRIVIAL(trace) << "composing 'feature request error'"; // does the jv cause the exception if it is not json?
             const viessmann_error_t error( json::value_to<viessmann_error_t>( jv ) );
             BOOST_LOG_TRIVIAL(warning)
               << "feature request error '" << error.sErrorType << "',"
@@ -436,7 +445,11 @@ void viessmann::get_features() {
           start_timer_get_features();
         }
         catch ( const std::exception& e ) {
-          BOOST_LOG_TRIVIAL(error) << "get features std::exception: " << bStatus << ',' << ec << ',' << message;
+          BOOST_LOG_TRIVIAL(error)
+            << "get features std::exception: "
+            << bStatus << ',' << ec << ',' << nStage << ','
+            << message;
+          start_timer_get_features(); // restart anyway
         }
 
       }
@@ -449,6 +462,7 @@ void viessmann::get_features() {
             start_timer_get_features();
             break;
           default:
+            BOOST_LOG_TRIVIAL(error) << "not restarting poll";
             // decode additional errors and conditionally retry as needed
             break;
         }
